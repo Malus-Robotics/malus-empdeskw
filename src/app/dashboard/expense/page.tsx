@@ -1,9 +1,12 @@
 // src/app/dashboard/expense/page.tsx
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import toast from "react-hot-toast";
 import { AlertTriangle, Loader2, Plus, X } from "lucide-react";
+import ConfirmDialog from "./ConfirmDialog";
+import Dashboard, { useAdvances } from "./ExpenseDashboard";
+import { downloadProjectPdf } from "./claimPdf";
 
 const CATEGORIES = [
   "Travel","Business Meals","Business Cards","Dues","Legal Fees","License Fees",
@@ -11,276 +14,270 @@ const CATEGORIES = [
   "Printer Paper","Software","Stationery","Subscriptions","Telephones","Tools",
   "Training Fees","Work Clothing","Gatepass Formalities","On Site Materials","Other",
 ];
+const FILTERS = ["All","Pending","Approved","Rejected"] as const;
 
-interface ExpenseRow {
-  id: string; date: string; description: string;
-  category: string; cost: string;
-}
-
+interface ExpenseRow { id: string; date: string; description: string; category: string; cost: string; }
 interface Expense {
-  id: string; date: string; description: string; category: string;
-  amount: number; status: "Pending"|"Approved"|"Rejected";
-  projectCode?: string; remarks?: string; submittedOn: string;
+  id: string; date: string; description: string; category: string; amount: number;
+  status: "Pending"|"Approved"|"Rejected"; projectCode?: string; remarks?: string; submittedOn: string;
 }
-
 interface Project { id: string; code: string; name: string; }
 
-function uid() { return Math.random().toString(36).slice(2, 9); }
-function emptyRow(): ExpenseRow {
-  return { id: uid(), date: "", description: "", category: "Travel", cost: "" };
-}
-function fmt(d: string) {
-  if(!d) return "—";
-  return new Intl.DateTimeFormat("en-IN",{day:"2-digit",month:"short",year:"numeric"}).format(new Date(d));
-}
+const uid = () => Math.random().toString(36).slice(2, 9);
+const emptyRow = (): ExpenseRow => ({ id: uid(), date: "", description: "", category: "Travel", cost: "" });
+const toAmount = (v: string) => Number(v.replace(/[₹,\s]/g, "")) || 0;
+const isTouched = (r: ExpenseRow) => Boolean(r.date || r.description.trim() || r.cost.trim());
+const isComplete = (r: ExpenseRow) => Boolean(r.date && r.description.trim() && toAmount(r.cost) > 0);
+const money = (n: number) => `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const fmt = (d: string) =>
+  d ? new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(d)) : "—";
 
-const STATUS_CFG: Record<string,{color:string;bg:string;border:string}> = {
-  Pending:  {color:"var(--yellow)",bg:"var(--yellow-soft)",border:"var(--yellow-border)"},
-  Approved: {color:"var(--green)", bg:"var(--green-soft)", border:"var(--green-border)"},
-  Rejected: {color:"var(--red)",   bg:"var(--red-soft)",   border:"var(--red-border)"},
-};
+const tone = (c: string) => ({ color: `var(--${c})`, background: `var(--${c}-soft)`, borderColor: `var(--${c}-border)` });
+const STATUS_TONE = { Pending: "yellow", Approved: "green", Rejected: "red" };
 
 export default function ExpensesPage() {
-  const [employeeId,   setEmployeeId]   = useState("");
+  const [employeeId, setEmployeeId] = useState("");
   const [employeeName, setEmployeeName] = useState("");
-  const [projects,     setProjects]     = useState<Project[]>([]);
-  const [expenses,     setExpenses]     = useState<Expense[]>([]);
-  const [loadingExp,   setLoadingExp]   = useState(true);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [loadingExp, setLoadingExp] = useState(true);
 
-  // Form state
-  const [projectCode,      setProjectCode]      = useState("");
-  const [businessPurpose,  setBusinessPurpose]  = useState("");
-  const [periodFrom,       setPeriodFrom]        = useState("");
-  const [periodTo,         setPeriodTo]          = useState("");
-  const [cashAdvance,      setCashAdvance]       = useState("0");
-  const [rows,             setRows]             = useState<ExpenseRow[]>([emptyRow()]);
-  const [submitting,       setSubmitting]       = useState(false);
-  const [submitError,      setSubmitError]      = useState("");
+  const [projectCode, setProjectCode] = useState("");
+  const [businessPurpose, setBusinessPurpose] = useState("");
+  const [periodFrom, setPeriodFrom] = useState("");
+  const [periodTo, setPeriodTo] = useState("");
+  const [cashAdvance, setCashAdvance] = useState("0");
+  const [rows, setRows] = useState<ExpenseRow[]>([emptyRow()]);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+  const [showErrors, setShowErrors] = useState(false);
+  const [dialog, setDialog] = useState<"submit"|"clear"|null>(null);
 
-  // Tab
-  const [activeTab, setActiveTab] = useState<"submit"|"history">("submit");
+  const [lastProject, setLastProject] = useState<string|null>(null);
+  const [pdfOpen, setPdfOpen] = useState(false);
+  const [hod, setHod] = useState("");
+  const [supervisor, setSupervisor] = useState("");
+  const [pdfError, setPdfError] = useState("");
+  const [pdfAdvance, setPdfAdvance] = useState<string|null>(null);
+  const { advances, save: saveAdvances } = useAdvances(employeeId);
+  const [site, setSite] = useState("");
+  const [customer, setCustomer] = useState("");
+  const [startDate, setStartDate] = useState<string|null>(null);
+  const [endDate, setEndDate] = useState<string|null>(null);
 
-  // ── Load user, projects, existing expenses ──
-  useEffect(()=>{
-    fetch("/api/me").then(r=>r.json()).then(d=>{
-      if(d.employeeId) setEmployeeId(d.employeeId);
-      if(d.name)       setEmployeeName(d.name);
-    }).catch(()=>{});
+  // Advance for the project picked on the claim form, minus what is already claimed
+  const received = projectCode ? advances.filter(a => a.projectCode === projectCode).reduce((t, a) => t + a.amount, 0) : 0;
+  const used = projectCode ? expenses.filter(e => e.projectCode === projectCode && e.status !== "Rejected").reduce((t, e) => t + e.amount, 0) : 0;
+  const left = Math.max(0, received - used);
+  useEffect(() => { setCashAdvance(String(left)); }, [projectCode, left]);
 
-    fetch("/api/projects").then(r=>r.json()).then(d=>{
-      setProjects(d.projects||[]);
-    }).catch(()=>{});
+  const [pdfProject, setPdfProject] = useState("");
 
+  const [activeTab, setActiveTab] = useState<"overview"|"submit"|"history">("overview");
+  const [histFilter, setHistFilter] = useState<(typeof FILTERS)[number]>("All");
+
+  useEffect(() => {
+    fetch("/api/me").then(r => r.json()).then(d => {
+      if (d.employeeId) setEmployeeId(d.employeeId);
+      if (d.name) setEmployeeName(d.name);
+    }).catch(() => {});
+    fetch("/api/projects").then(r => r.json()).then(d => setProjects(d.projects || [])).catch(() => {});
     loadExpenses();
-  },[]);
+  }, []);
 
   async function loadExpenses() {
     setLoadingExp(true);
-    const r = await fetch("/api/expense").catch(()=>null);
-    if(r) {
-      const d = await r.json();
-      setExpenses((d.expenses||[]).map((e:any)=>({
-        ...e,
-        status: e.status.charAt(0)+e.status.slice(1).toLowerCase() as any,
+    try {
+      const d = await (await fetch("/api/expense")).json();
+      setExpenses((d.expenses || []).map((e: any) => ({
+        ...e, status: e.status.charAt(0) + e.status.slice(1).toLowerCase(),
       })));
+    } catch {
+      toast.error("Could not load your claims. Refresh to try again.");
     }
     setLoadingExp(false);
   }
 
-  const subtotal = rows.reduce((acc,r)=>acc+(parseFloat(r.cost.replace(/[₹,]/g,""))||0),0);
-  const advance  = parseFloat(cashAdvance)||0;
-  const totalReimbursement = subtotal - advance;
+  const readyRows = rows.filter(isComplete);
+  const subtotal = rows.reduce((a, r) => a + toAmount(r.cost), 0);
+  const readyTotal = readyRows.reduce((a, r) => a + toAmount(r.cost), 0);
+  const reimbursement = subtotal - toAmount(cashAdvance);
+  const itemWord = `item${readyRows.length !== 1 ? "s" : ""}`;
 
-  function updateRow(id:string, field:keyof ExpenseRow, value:string) {
-    setRows(prev=>prev.map(r=>r.id===id?{...r,[field]:value}:r));
-  }
-  function addRow()        { setRows(prev=>[...prev,emptyRow()]); }
-  function removeRow(id:string) { setRows(prev=>prev.length>1?prev.filter(r=>r.id!==id):prev); }
+  const updateRow = (id: string, field: keyof ExpenseRow, value: string) =>
+    setRows(prev => prev.map(r => r.id === id ? { ...r, [field]: value } : r));
+  const removeRow = (id: string) =>
+    setRows(prev => prev.length > 1 ? prev.filter(r => r.id !== id) : prev);
 
-  // ── Submit — one API call per row ──
-  async function handleSubmit() {
+  function reviewClaim() {
     setSubmitError("");
-    const validRows = rows.filter(r=>r.date&&r.description.trim()&&r.cost);
-    if(validRows.length===0){
-      setSubmitError("Please fill in at least one complete expense row (date, description, amount).");
+    if (rows.some(r => isTouched(r) && !isComplete(r)) || readyRows.length === 0) {
+      setShowErrors(true);
+      setSubmitError("Each item needs a date, a description and an amount above 0.");
       return;
     }
+    setShowErrors(false);
+    setDialog("submit");
+  }
+
+  async function handleSubmit() {
+    setDialog(null);
     setSubmitting(true);
-    let successN = 0;
+    const failed: ExpenseRow[] = [];
     let firstError = "";
 
-    for(const row of validRows) {
-      const amount = parseFloat(row.cost.replace(/[₹,]/g,""));
-      if(!amount||amount<=0) continue;
-
+    for (const row of readyRows) {
       try {
-        const res = await fetch("/api/expense",{
-          method:"POST",
-          headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({
-            amount,
-            category:    row.category,
+        const res = await fetch("/api/expense", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            amount: toAmount(row.cost),
+            category: row.category,
             description: row.description.trim(),
             projectCode: projectCode.trim() || null,
-            date:        row.date,
-            billUrls:    [], // file upload can be wired separately
+            date: row.date,
+            billUrls: [],
           }),
         });
         const data = await res.json();
-        if(data.success) {
-          successN++;
-        } else {
-          firstError = data.error || "Failed to submit one or more expenses.";
-        }
-      } catch {
-        firstError = "Could not reach the server. Please try again.";
+        if (!data.success) throw new Error(data.error || "Could not submit an item.");
+      } catch (err) {
+        failed.push(row);
+        firstError ||= err instanceof Error ? err.message : "Could not reach the server.";
       }
     }
 
     setSubmitting(false);
-
-    if(successN > 0) {
-      toast.success(`${successN} expense${successN!==1?"s":""} submitted. Pending approval.`);
-      setRows([emptyRow()]);
-      setBusinessPurpose(""); setProjectCode("");
-      setPeriodFrom(""); setPeriodTo(""); setCashAdvance("0");
+    const sent = readyRows.length - failed.length;
+    if (sent > 0) {
+      toast.success(`${sent} expense${sent !== 1 ? "s" : ""} submitted. Pending approval.`);
+      setLastProject(projectCode);
       await loadExpenses();
-      setActiveTab("history");
     }
-    if(firstError) setSubmitError(firstError);
+    if (failed.length) {
+      setRows(failed); // keep only what still needs sending
+      setSubmitError(`${failed.length} item(s) not submitted: ${firstError}`);
+      return;
+    }
+    setRows([emptyRow()]);
+    setBusinessPurpose(""); setProjectCode("");
+    setPeriodFrom(""); setPeriodTo(""); setCashAdvance("0");
+    setActiveTab("history");
   }
 
-  // ── History filter ──
-  const [histFilter, setHistFilter] = useState<"All"|"Pending"|"Approved"|"Rejected">("All");
-  const filteredExp = histFilter==="All" ? expenses : expenses.filter(e=>e.status===histFilter);
+  const filtered = histFilter === "All" ? expenses : expenses.filter(e => e.status === histFilter);
+  const pendingCount = expenses.filter(e => e.status === "Pending").length;
+  const claimable = expenses.filter(e => e.status !== "Rejected");
+  const claimedCodes = [...new Set(claimable.map(e => e.projectCode || ""))].sort();
+  const selectedCode = claimedCodes.includes(pdfProject) ? pdfProject : claimedCodes[0] ?? "";
+  const nameOf = (code: string) => projects.find(p => p.code === code)?.name || "";
 
-  const totalSubmitted = expenses.reduce((a,e)=>a+e.amount,0);
-  const totalApproved  = expenses.filter(e=>e.status==="Approved").reduce((a,e)=>a+e.amount,0);
-  const pendingCount   = expenses.filter(e=>e.status==="Pending").length;
+  const pdfItems = claimable.filter(e => (e.projectCode || "") === selectedCode);
+  const pdfTotal = pdfItems.reduce((a, e) => a + e.amount, 0);
+  const recorded = advances.filter(a => a.projectCode === selectedCode).reduce((t, a) => t + a.amount, 0);
+  const advanceText = pdfAdvance ?? String(recorded);
+  const pdfBalance = pdfTotal - toAmount(advanceText);
 
-  return(
+  const dates = pdfItems.map(e => e.date.slice(0, 10)).sort();
+  const start = startDate ?? dates[0] ?? "";
+  const end = endDate ?? dates[dates.length - 1] ?? "";
+
+  function downloadPdf() {
+    if (!customer.trim() || !site.trim() || !start || !end || end < start) {
+      setPdfError("Enter the customer, site location and a valid expense period.");
+      return;
+    }
+    if (!hod.trim() || !supervisor.trim()) {
+      setPdfError("Enter both the HOD and supervisor names.");
+      return;
+    }
+    setPdfOpen(false);
+    downloadProjectPdf(pdfItems, {
+      customer: customer.trim(), site: site.trim(), startDate: start, endDate: end,
+      advance: toAmount(advanceText),
+      projectCode: selectedCode, projectName: nameOf(selectedCode),
+      employeeName, employeeId, hod: hod.trim(), supervisor: supervisor.trim(),
+    }).catch(() => toast.error("Could not create the PDF. Try again."));
+  }
+
+  return (
     <>
       <style>{`
-        .ep-root{min-height:100vh;background:var(--bg);font-family:var(--font-jakarta),system-ui,sans-serif;color:var(--text-primary);padding:2.25rem 2rem 4rem;}
-        .ep-root *,.ep-root *::before,.ep-root *::after{box-sizing:border-box;}
+        .ep-root{min-height:100dvh;background:var(--bg);font-family:var(--font-jakarta),system-ui,sans-serif;color:var(--text-primary);padding:2.25rem 2rem 4rem;}
+        .ep-root *{box-sizing:border-box;}
         .ep-inner{max-width:1060px;margin:0 auto;display:flex;flex-direction:column;gap:1.4rem;}
         [data-theme="dark"] .ep-root input[type="date"]{color-scheme:dark;}
-
         .ep-head{display:flex;align-items:flex-end;justify-content:space-between;gap:1rem;flex-wrap:wrap;}
-        .ep-title{font-size:1.85rem;font-weight:800;letter-spacing:-0.03em;line-height:1.1;}
-        .ep-sub{font-size:0.9rem;color:var(--text-muted);margin-top:6px;}
-        .ep-user{display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--border);border-radius:100px;padding:6px 14px 6px 6px;box-shadow:var(--shadow-card);}
-        .ep-avatar{width:32px;height:32px;border-radius:50%;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:0.78rem;font-weight:800;}
-        .ep-user-name{font-size:0.85rem;font-weight:700;line-height:1.2;}
-        .ep-user-id{font-size:0.72rem;color:var(--text-muted);}
-
-        .ep-kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:0.8rem;}
-        .ep-kpi{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:1rem 1.2rem;box-shadow:var(--shadow-card);}
-        .ep-kpi-l{display:flex;align-items:center;gap:7px;font-size:0.78rem;font-weight:600;color:var(--text-secondary);}
-        .ep-kpi-dot{width:8px;height:8px;border-radius:50%;background:var(--kc);}
-        .ep-kpi-n{font-size:1.8rem;font-weight:800;letter-spacing:-0.03em;line-height:1;margin-top:10px;color:var(--kc);}
-
-        .ep-tabs{display:flex;gap:4px;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:5px;box-shadow:var(--shadow-card);}
-        .ep-tab{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;padding:0.65rem 0.8rem;border-radius:10px;border:0;background:transparent;color:var(--text-muted);font-family:inherit;font-size:0.84rem;font-weight:700;cursor:pointer;transition:background .15s,color .15s;}
-        .ep-tab:hover{background:var(--surface-2);color:var(--text-primary);}
-        .ep-tab.active{background:var(--accent);color:#fff;box-shadow:0 4px 12px var(--accent-glow);}
-        .ep-tab-badge{min-width:20px;height:20px;padding:0 6px;border-radius:100px;background:var(--accent-soft);color:var(--accent);font-size:0.68rem;font-weight:800;display:inline-flex;align-items:center;justify-content:center;}
-        .ep-tab.active .ep-tab-badge{background:rgba(255,255,255,0.25);color:#fff;}
-
-        .ep-card{background:var(--surface);border:1px solid var(--border);border-radius:22px;padding:1.7rem;box-shadow:var(--shadow-card);}
-        .ep-h{font-size:1.05rem;font-weight:800;letter-spacing:-0.01em;margin-bottom:1.1rem;}
-
-        /* fields */
-        .ep-grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:1rem;margin-bottom:1rem;}
-        .ep-field{display:flex;flex-direction:column;gap:6px;}
-        .ep-field label{font-size:0.78rem;font-weight:700;color:var(--text-secondary);}
-        .ep-input,.ep-select,.ep-ta{width:100%;border-radius:12px;border:1px solid var(--border);background:var(--surface);color:var(--text-primary);font-family:inherit;font-size:0.88rem;outline:none;}
-        .ep-input,.ep-select{height:44px;padding:0 0.9rem;}
-        .ep-select{cursor:pointer;}
-        .ep-ta{min-height:90px;padding:0.8rem 0.95rem;resize:vertical;line-height:1.6;}
-        .ep-input::placeholder,.ep-ta::placeholder{color:var(--text-muted);}
-        .ep-input:focus,.ep-select:focus,.ep-ta:focus{border-color:var(--accent-border);box-shadow:0 0 0 3px var(--accent-soft);}
-
-        /* itemized table */
-        .ep-table-wrap{overflow-x:auto;margin:0 -0.3rem;padding:0 0.3rem;}
-        .ep-table{width:100%;min-width:700px;border-collapse:collapse;}
-        .ep-table th{padding:0.4rem 0.5rem 0.7rem;text-align:left;font-size:0.78rem;font-weight:600;color:var(--text-muted);}
-        .ep-table td{padding:0.35rem 0.5rem;vertical-align:middle;}
-        .ep-table .ep-input,.ep-table .ep-select{height:42px;font-size:0.85rem;}
-        .ep-del{background:none;border:0;color:var(--text-muted);cursor:pointer;width:36px;height:36px;border-radius:10px;display:flex;align-items:center;justify-content:center;}
-        .ep-del:hover{background:var(--red-soft);color:var(--red);}
-        .ep-add{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin-top:0.9rem;height:46px;border:1px dashed var(--border-hover);border-radius:12px;background:none;color:var(--text-secondary);font-family:inherit;font-size:0.85rem;font-weight:700;cursor:pointer;}
-        .ep-add:hover{border-color:var(--accent-border);color:var(--accent);background:var(--accent-soft);}
-
-        /* summary */
-        .ep-totals{display:grid;grid-template-columns:1fr 320px;gap:1.5rem;align-items:start;}
-        .ep-note{font-size:0.84rem;color:var(--text-secondary);line-height:1.8;background:var(--yellow-soft);border:1px solid var(--yellow-border);border-radius:14px;padding:1rem 1.2rem;}
-        .ep-note b{display:flex;align-items:center;gap:8px;color:var(--text-primary);font-size:0.88rem;margin-bottom:6px;}
+        .ep-title{font-size:1.85rem;font-weight:800;letter-spacing:-.03em;}
+        .ep-sub,.ep-muted{font-size:.85rem;color:var(--text-muted);}
+        .ep-user{display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--border);border-radius:100px;padding:6px 14px 6px 6px;font-size:.85rem;font-weight:700;}
+        .ep-avatar{width:32px;height:32px;border-radius:50%;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:.78rem;}
+        .ep-kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:.8rem;}
+        .ep-kpi,.ep-card{background:var(--surface);border:1px solid var(--border);border-radius:18px;box-shadow:var(--shadow-card);}
+        .ep-kpi{padding:1rem 1.2rem;font-size:.8rem;font-weight:600;color:var(--text-secondary);}
+        .ep-kpi b{display:block;font-size:1.7rem;margin-top:6px;}
+        .ep-card{padding:1.6rem;}
+        .ep-done{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;background:var(--green-soft);border:1px solid var(--green-border);border-radius:14px;padding:.8rem 1.1rem;font-weight:700;}
+        .ep-pdf{display:flex;gap:.7rem;flex-wrap:wrap;margin-bottom:1rem;}
+        .ep-h{font-size:1.05rem;font-weight:800;margin-bottom:1.1rem;}
+        .ep-tabs,.ep-chips{display:flex;gap:6px;flex-wrap:wrap;}
+        .ep-chips{margin-bottom:1.2rem;}
+        .ep-chip{padding:.55rem 1.2rem;border-radius:100px;border:1px solid var(--border);background:var(--surface);color:var(--text-secondary);font:inherit;font-size:.84rem;font-weight:700;cursor:pointer;}
+        .ep-chip.on{background:var(--accent);border-color:var(--accent);color:#fff;}
+        .ep-grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:1rem;margin-bottom:1rem;}
+        .ep-field{display:flex;flex-direction:column;gap:6px;font-size:.78rem;font-weight:700;color:var(--text-secondary);}
+        .ep-input{box-sizing:border-box;width:100%;height:44px;padding:0 .9rem;border-radius:12px;border:1px solid var(--border);background:var(--surface);color:var(--text-primary);font:inherit;font-size:.88rem;font-weight:400;outline:none;}
+        textarea.ep-input{height:90px;padding:.8rem .95rem;resize:vertical;}
+        .ep-input:focus{border-color:var(--accent-border);box-shadow:0 0 0 3px var(--accent-soft);}
+        .ep-table{width:100%;border-collapse:collapse;}
+        .ep-table th{padding:.4rem .4rem .6rem;text-align:left;font-size:.78rem;color:var(--text-muted);}
+        .ep-table td{padding:.35rem .4rem;}
+        .ep-table tr.bad .ep-input{border-color:var(--red-border);background:var(--red-soft);}
+        .ep-del{display:flex;align-items:center;gap:6px;background:none;border:0;border-radius:10px;padding:8px;color:var(--text-muted);cursor:pointer;}
+        .ep-del:hover:not(:disabled){background:var(--red-soft);color:var(--red);}
+        .ep-del-t{display:none;}
+        .ep-add{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;height:46px;margin-top:.9rem;border:1px dashed var(--border-hover);border-radius:12px;background:none;color:var(--text-secondary);font:inherit;font-weight:700;cursor:pointer;}
+        .ep-totals{display:grid;grid-template-columns:1fr 320px;gap:1.5rem;}
+        .ep-note{font-size:.84rem;line-height:1.8;background:var(--yellow-soft);border:1px solid var(--yellow-border);border-radius:14px;padding:1rem 1.2rem;}
         .ep-note ul{padding-left:1.1rem;}
-        .ep-note strong{color:var(--text-primary);}
-        .ep-trow{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:0.8rem 0;border-bottom:1px solid var(--border);}
-        .ep-trow:last-child{border-bottom:0;}
-        .ep-tk{font-size:0.86rem;color:var(--text-secondary);}
-        .ep-tv{font-size:0.95rem;font-weight:800;font-variant-numeric:tabular-nums;}
-        .ep-tv.accent{color:var(--accent);}
-        .ep-tv.big{color:var(--green);font-size:1.3rem;}
-        .ep-adv{display:flex;align-items:center;gap:6px;}
-        .ep-adv span{font-size:0.9rem;color:var(--text-muted);}
-        .ep-adv .ep-input{width:110px;text-align:right;height:40px;}
-
-        .ep-error{display:flex;align-items:center;gap:10px;background:var(--red-soft);border:1px solid var(--red-border);border-radius:12px;padding:0.8rem 1rem;font-size:0.85rem;color:var(--red);font-weight:600;}
-        .ep-bar{display:flex;justify-content:flex-end;gap:0.8rem;align-items:center;}
-        .ep-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:46px;padding:0 1.6rem;border-radius:12px;font-family:inherit;font-size:0.9rem;font-weight:700;cursor:pointer;border:1px solid transparent;transition:background .15s,border-color .15s;}
-        .ep-btn.primary{background:var(--accent);color:#fff;box-shadow:0 4px 14px var(--accent-glow);}
-        .ep-btn.primary:hover:not(:disabled){background:var(--accent-hover);}
-        .ep-btn.ghost{background:var(--surface);color:var(--text-secondary);border-color:var(--border);}
-        .ep-btn.ghost:hover{border-color:var(--border-hover);color:var(--text-primary);}
-        .ep-btn:disabled{opacity:0.5;cursor:not-allowed;box-shadow:none;}
+        .ep-trow{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.8rem 0;border-bottom:1px solid var(--border);font-size:.9rem;}
+        .ep-trow .ep-input{width:130px;text-align:right;}
+        .ep-error,.ep-remarks{background:var(--red-soft);border-radius:10px;padding:.7rem 1rem;font-size:.85rem;color:var(--red);font-weight:600;}
+        .ep-bar{position:sticky;bottom:0;z-index:5;display:flex;justify-content:flex-end;align-items:center;gap:.8rem;background:var(--bg);padding:.9rem 0;border-top:1px solid var(--border);}
+        .ep-count{margin-right:auto;font-size:.88rem;font-weight:700;color:var(--text-secondary);}
+        .ep-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:46px;padding:0 1.5rem;border-radius:12px;border:1px solid var(--border);background:var(--surface);color:var(--text-secondary);font:inherit;font-weight:700;cursor:pointer;}
+        .ep-btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;}
+        .ep-btn:disabled,.ep-del:disabled{opacity:.4;cursor:not-allowed;}
+        .ep-root button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
         .ep-spin{animation:ep-rot .8s linear infinite;}
         @keyframes ep-rot{to{transform:rotate(360deg)}}
-
-        /* history */
-        .ep-chips{display:flex;gap:6px;margin-bottom:1.2rem;flex-wrap:wrap;}
-        .ep-chip{display:inline-flex;align-items:center;gap:6px;padding:0.45rem 1rem;border-radius:100px;border:1px solid var(--border);background:var(--surface);color:var(--text-secondary);font-family:inherit;font-size:0.8rem;font-weight:700;cursor:pointer;}
-        .ep-chip:hover{border-color:var(--border-hover);color:var(--text-primary);}
-        .ep-chip.on{background:var(--accent);border-color:var(--accent);color:#fff;}
-        .ep-chip em{font-style:normal;font-size:0.72rem;opacity:0.75;}
-        .ep-list{display:flex;flex-direction:column;gap:0.7rem;}
-        .ep-exp{position:relative;display:grid;grid-template-columns:1fr auto;gap:1rem;align-items:start;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:1rem 1.2rem 1rem 1.4rem;overflow:hidden;}
-        .ep-exp::before{content:'';position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--sc);}
-        .ep-exp:hover{border-color:var(--border-hover);}
-        .ep-exp-d{font-size:0.92rem;font-weight:700;margin-bottom:5px;}
-        .ep-exp-m{display:flex;gap:6px 12px;flex-wrap:wrap;align-items:center;font-size:0.78rem;color:var(--text-muted);}
-        .ep-exp-code{font-weight:700;color:var(--accent);}
-        .ep-exp-r{display:flex;flex-direction:column;align-items:flex-end;gap:8px;}
-        .ep-exp-a{font-size:1.05rem;font-weight:800;font-variant-numeric:tabular-nums;}
-        .ep-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:100px;border:1px solid;font-size:0.72rem;font-weight:700;white-space:nowrap;}
-        .ep-pill::before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor;}
-        .ep-remarks{margin-top:8px;font-size:0.8rem;color:var(--red);background:var(--red-soft);border-radius:10px;padding:0.5rem 0.8rem;}
-        .ep-empty{padding:3rem 1.5rem;text-align:center;border:1px dashed var(--border);border-radius:16px;color:var(--text-muted);font-size:0.9rem;line-height:1.7;}
-        .ep-empty b{display:block;color:var(--text-primary);font-size:1rem;margin-bottom:4px;}
-
+        .ep-exp{display:flex;justify-content:space-between;gap:1rem;border:1px solid var(--border);border-left:4px solid;border-radius:14px;padding:1rem 1.2rem;margin-bottom:.7rem;}
+        .ep-exp-r{text-align:right;font-weight:800;}
+        .ep-pill{display:inline-block;margin-top:8px;padding:3px 10px;border-radius:100px;border:1px solid;font-size:.72rem;}
+        .ep-empty{padding:3rem 1.5rem;text-align:center;border:1px dashed var(--border);border-radius:16px;color:var(--text-muted);}
         @media(max-width:760px){
           .ep-grid3,.ep-totals{grid-template-columns:1fr;}
+          .ep-table,.ep-table tbody{display:block;}
+          .ep-table thead{display:none;}
+          .ep-table tr{display:grid;gap:.7rem;padding:1rem;margin-bottom:.8rem;border:1px solid var(--border);border-radius:16px;background:var(--surface-2);}
+          .ep-table td{display:block;padding:0;min-width:0;}
+          .ep-table td::before{content:attr(data-label);display:block;font-size:.76rem;font-weight:700;margin-bottom:5px;}
+          .ep-del-t{display:inline;}
+          .ep-input{font-size:16px;}
         }
         @media(max-width:640px){
-          .ep-root{padding:1.25rem 1rem 3rem;}
-          .ep-title{font-size:1.5rem;}
+          .ep-root{padding:1.25rem 1rem calc(3rem + env(safe-area-inset-bottom,0px));}
           .ep-kpis{grid-template-columns:1fr 1fr;}
-          .ep-kpis .ep-kpi:last-child{grid-column:1 / -1;}
-          .ep-card{padding:1.2rem;border-radius:18px;}
-          .ep-tab{font-size:0.78rem;padding:0.6rem 0.4rem;}
-          .ep-input,.ep-select,.ep-ta{font-size:16px;} /* stops iOS zoom on focus */
+          .ep-kpi:last-child{grid-column:1 / -1;}
+          .ep-card{padding:1.2rem;}
           .ep-bar{flex-direction:column-reverse;align-items:stretch;}
-          .ep-exp{grid-template-columns:1fr;}
-          .ep-exp-r{flex-direction:row;align-items:center;justify-content:space-between;}
+          .ep-count{margin:0;text-align:center;}
         }
       `}</style>
 
       <div className="ep-root">
         <div className="ep-inner">
-
-          {/* Header */}
           <div className="ep-head">
             <div>
               <h1 className="ep-title">Expenses</h1>
@@ -288,100 +285,95 @@ export default function ExpensesPage() {
             </div>
             {employeeName && (
               <div className="ep-user">
-                <div className="ep-avatar">{employeeName.split(" ").map(w=>w[0]).slice(0,2).join("").toUpperCase()}</div>
-                <div>
-                  <div className="ep-user-name">{employeeName}</div>
-                  <div className="ep-user-id">#{employeeId||"…"}</div>
-                </div>
+                <div className="ep-avatar">{employeeName.split(" ").map(w => w[0]).slice(0, 2).join("").toUpperCase()}</div>
+                <div>{employeeName}<div className="ep-muted">#{employeeId || "…"}</div></div>
               </div>
             )}
           </div>
 
-          {/* Summary */}
-          <div className="ep-kpis">
-            <div className="ep-kpi" style={{["--kc" as any]:"var(--accent)"}}><span className="ep-kpi-l"><span className="ep-kpi-dot"/>Total submitted</span><div className="ep-kpi-n">₹{totalSubmitted.toLocaleString("en-IN")}</div></div>
-            <div className="ep-kpi" style={{["--kc" as any]:"var(--green)"}}><span className="ep-kpi-l"><span className="ep-kpi-dot"/>Approved</span><div className="ep-kpi-n">₹{totalApproved.toLocaleString("en-IN")}</div></div>
-            <div className="ep-kpi" style={{["--kc" as any]:"var(--yellow)"}}><span className="ep-kpi-l"><span className="ep-kpi-dot"/>Pending review</span><div className="ep-kpi-n">{pendingCount} item{pendingCount!==1?"s":""}</div></div>
-          </div>
+          {lastProject !== null && (
+            <div className="ep-done" role="status">
+              <span>Claim submitted.</span>
+              <button className="ep-btn primary" onClick={() => { setPdfProject(lastProject); setActiveTab("history"); setPdfError(""); setPdfOpen(true); }}>Download PDF</button>
+            </div>
+          )}
 
-          {/* Tabs */}
           <div className="ep-tabs" role="tablist">
-            <button role="tab" aria-selected={activeTab==="submit"} className={`ep-tab ${activeTab==="submit"?"active":""}`} onClick={()=>setActiveTab("submit")}>New claim</button>
-            <button role="tab" aria-selected={activeTab==="history"} className={`ep-tab ${activeTab==="history"?"active":""}`} onClick={()=>setActiveTab("history")}>
-              My claims {pendingCount>0&&<span className="ep-tab-badge">{pendingCount}</span>}
+            <button role="tab" aria-selected={activeTab === "overview"} className={`ep-chip ${activeTab === "overview" ? "on" : ""}`} onClick={() => setActiveTab("overview")}>Dashboard</button>
+            <button role="tab" aria-selected={activeTab === "submit"} className={`ep-chip ${activeTab === "submit" ? "on" : ""}`} onClick={() => setActiveTab("submit")}>New claim</button>
+            <button role="tab" aria-selected={activeTab === "history"} className={`ep-chip ${activeTab === "history" ? "on" : ""}`} onClick={() => setActiveTab("history")}>
+              My claims{pendingCount > 0 && ` (${pendingCount} pending)`}
             </button>
           </div>
 
-          {/* ═══ SUBMIT TAB ═══ */}
-          {activeTab==="submit"&&(<>
+          {activeTab === "overview" && (
+            <Dashboard expenses={expenses} projects={projects} advances={advances} save={saveAdvances} ready={Boolean(employeeId)} />
+          )}
+
+          {activeTab === "submit" && (<>
             <div className="ep-card">
               <h2 className="ep-h">Claim details</h2>
               <div className="ep-grid3">
-                <div className="ep-field">
-                  <label htmlFor="ep-project">Project / PO number</label>
-                  <select id="ep-project" className="ep-select" value={projectCode} onChange={e=>setProjectCode(e.target.value)}>
+                <label className="ep-field">Project / PO number
+                  <select className="ep-input" value={projectCode} onChange={e => setProjectCode(e.target.value)}>
                     <option value="">Select a project</option>
-                    {projects.map(p=><option key={p.id} value={p.code}>{p.code} · {p.name}</option>)}
+                    {projects.map(p => <option key={p.id} value={p.code}>{p.code} · {p.name}</option>)}
                     <option value="OTHER">Other / no project</option>
                   </select>
-                </div>
-                <div className="ep-field">
-                  <label htmlFor="ep-from">Expense period from</label>
-                  <input id="ep-from" type="date" className="ep-input" value={periodFrom} onChange={e=>setPeriodFrom(e.target.value)}/>
-                </div>
-                <div className="ep-field">
-                  <label htmlFor="ep-to">Expense period to</label>
-                  <input id="ep-to" type="date" className="ep-input" value={periodTo} min={periodFrom||undefined} onChange={e=>setPeriodTo(e.target.value)}/>
-                </div>
+                </label>
+                <label className="ep-field">Expense period from
+                  <input type="date" className="ep-input" value={periodFrom} onChange={e => setPeriodFrom(e.target.value)} />
+                </label>
+                <label className="ep-field">Expense period to
+                  <input type="date" className="ep-input" value={periodTo} min={periodFrom || undefined} onChange={e => setPeriodTo(e.target.value)} />
+                </label>
               </div>
-              <div className="ep-field">
-                <label htmlFor="ep-purpose">Business purpose</label>
-                <textarea id="ep-purpose" className="ep-ta" value={businessPurpose} onChange={e=>setBusinessPurpose(e.target.value)} placeholder="Describe the business purpose of these expenses"/>
-              </div>
+              {received > 0 && (
+                <div className="ep-done" style={{ marginBottom: "1rem" }}>
+                  <span>Advance received: {money(received)}</span>
+                  <span>Already claimed: {money(used)}</span>
+                  <span>Advance left: {money(left)}</span>
+                </div>
+              )}
+              <label className="ep-field">Business purpose
+                <textarea className="ep-input" value={businessPurpose} onChange={e => setBusinessPurpose(e.target.value)} placeholder="Describe the business purpose of these expenses" />
+              </label>
             </div>
 
             <div className="ep-card">
               <h2 className="ep-h">Expense items</h2>
-              <div className="ep-table-wrap">
-                <table className="ep-table">
-                  <thead>
-                    <tr>
-                      <th style={{width:"150px"}}>Date</th>
-                      <th>Description</th>
-                      <th style={{width:"180px"}}>Category</th>
-                      <th style={{width:"140px"}}>Amount (₹)</th>
-                      <th style={{width:"44px"}}></th>
+              <table className="ep-table">
+                <thead>
+                  <tr><th>Date</th><th>Description</th><th>Category</th><th>Amount (₹)</th><th /></tr>
+                </thead>
+                <tbody>
+                  {rows.map(row => (
+                    <tr key={row.id} className={showErrors && isTouched(row) && !isComplete(row) ? "bad" : ""}>
+                      <td data-label="Date"><input type="date" className="ep-input" aria-label="Date" value={row.date} onChange={e => updateRow(row.id, "date", e.target.value)} /></td>
+                      <td data-label="Description" style={{ width: "40%" }}><input className="ep-input" aria-label="Description" value={row.description} onChange={e => updateRow(row.id, "description", e.target.value)} placeholder="Route, vendor or purpose" /></td>
+                      <td data-label="Category">
+                        <select className="ep-input" aria-label="Category" value={row.category} onChange={e => updateRow(row.id, "category", e.target.value)}>
+                          {CATEGORIES.map(c => <option key={c}>{c}</option>)}
+                        </select>
+                      </td>
+                      <td data-label="Amount (₹)"><input className="ep-input" aria-label="Amount in rupees" inputMode="decimal" value={row.cost} onChange={e => updateRow(row.id, "cost", e.target.value)} placeholder="0.00" /></td>
+                      <td>
+                        <button className="ep-del" aria-label="Remove item" disabled={rows.length === 1} onClick={() => removeRow(row.id)}>
+                          <X size={16} /><span className="ep-del-t">Remove item</span>
+                        </button>
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map(row=>(
-                      <tr key={row.id}>
-                        <td><input type="date" className="ep-input" aria-label="Date" value={row.date} onChange={e=>updateRow(row.id,"date",e.target.value)}/></td>
-                        <td><input className="ep-input" aria-label="Description" value={row.description} onChange={e=>updateRow(row.id,"description",e.target.value)} placeholder="Route, vendor or purpose"/></td>
-                        <td>
-                          <select className="ep-select" aria-label="Category" value={row.category} onChange={e=>updateRow(row.id,"category",e.target.value)}>
-                            {CATEGORIES.map(c=><option key={c} value={c}>{c}</option>)}
-                          </select>
-                        </td>
-                        <td><input className="ep-input" aria-label="Amount in rupees" inputMode="decimal" value={row.cost} onChange={e=>updateRow(row.id,"cost",e.target.value)} placeholder="0.00"/></td>
-                        <td>
-                          <button className="ep-del" onClick={()=>removeRow(row.id)} aria-label="Remove row" disabled={rows.length===1} style={rows.length===1?{opacity:0.3,cursor:"not-allowed"}:undefined}>
-                            <X size={16}/>
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <button className="ep-add" onClick={addRow}><Plus size={16}/> Add another item</button>
+                  ))}
+                </tbody>
+              </table>
+              <button className="ep-add" onClick={() => setRows(prev => [...prev, emptyRow()])}><Plus size={16} /> Add another item</button>
             </div>
 
             <div className="ep-card">
               <h2 className="ep-h">Summary</h2>
               <div className="ep-totals">
                 <div className="ep-note">
-                  <b><AlertTriangle size={16}/> Before you submit</b>
+                  <b>Before you submit</b>
                   <ul>
                     <li>Attach all original receipts to the physical expense form.</li>
                     <li>Mileage reimbursement for a personal car is <strong>₹7.5 per km</strong>.</li>
@@ -390,77 +382,123 @@ export default function ExpensesPage() {
                   </ul>
                 </div>
                 <div>
-                  <div className="ep-trow"><span className="ep-tk">Subtotal</span><span className="ep-tv accent">₹{subtotal.toFixed(2)}</span></div>
-                  <div className="ep-trow">
-                    <label className="ep-tk" htmlFor="ep-adv">Less cash advance</label>
-                    <div className="ep-adv">
-                      <span>₹</span>
-                      <input id="ep-adv" className="ep-input" inputMode="decimal" value={cashAdvance} onChange={e=>setCashAdvance(e.target.value)}/>
-                    </div>
-                  </div>
-                  <div className="ep-trow"><span className="ep-tk" style={{fontWeight:700,color:"var(--text-primary)"}}>Total reimbursement</span><span className="ep-tv big">₹{totalReimbursement.toFixed(2)}</span></div>
+                  <div className="ep-trow"><span>Subtotal</span><b>{money(subtotal)}</b></div>
+                  <label className="ep-trow">Less advance received (₹)
+                    <input className="ep-input" inputMode="decimal" value={cashAdvance} onChange={e => setCashAdvance(e.target.value)} />
+                  </label>
+                  <div className="ep-trow"><b>{reimbursement < 0 ? "To return to company" : "Total reimbursement"}</b><b style={{ color: "var(--green)", fontSize: "1.3rem" }}>{money(Math.abs(reimbursement))}</b></div>
                 </div>
               </div>
             </div>
 
-            {submitError&&<div className="ep-error"><AlertTriangle size={16}/>{submitError}</div>}
+            {submitError && <div className="ep-error" role="alert"><AlertTriangle size={16} /> {submitError}</div>}
 
             <div className="ep-bar">
-              <button className="ep-btn ghost" onClick={()=>setRows([emptyRow()])} disabled={submitting}>Clear items</button>
-              <button className="ep-btn primary" disabled={submitting} onClick={handleSubmit}>
-                {submitting?<><Loader2 size={16} className="ep-spin"/> Submitting…</>:"Submit claim"}
+              <span className="ep-count">{readyRows.length} {itemWord} ready · {money(readyTotal)}</span>
+              <button className="ep-btn" onClick={() => setDialog("clear")} disabled={submitting || !rows.some(isTouched)}>Clear items</button>
+              <button className="ep-btn primary" disabled={submitting} onClick={reviewClaim}>
+                {submitting ? <><Loader2 size={16} className="ep-spin" /> Submitting…</> : "Review and submit"}
               </button>
             </div>
           </>)}
 
-          {/* ═══ HISTORY TAB ═══ */}
-          {activeTab==="history"&&(
+          {activeTab === "history" && (
             <div className="ep-card">
               <h2 className="ep-h">My claims</h2>
-              <div className="ep-chips">
-                {(["All","Pending","Approved","Rejected"] as const).map(f=>(
-                  <button key={f} className={`ep-chip ${histFilter===f?"on":""}`} onClick={()=>setHistFilter(f)}>
-                    {f}{f!=="All"&&<em>{expenses.filter(e=>e.status===f).length}</em>}
-                  </button>
-                ))}
-              </div>
-              {loadingExp?(
-                <div className="ep-empty">Loading…</div>
-              ):filteredExp.length===0?(
-                <div className="ep-empty">
-                  <b>{histFilter==="All"?"No claims yet":`No ${histFilter.toLowerCase()} claims`}</b>
-                  {histFilter==="All"?"Submit your first claim from the New claim tab.":"Try another filter."}
-                </div>
-              ):(
-                <div className="ep-list">
-                  {filteredExp.map(e=>{
-                    const sc=STATUS_CFG[e.status];
-                    return(
-                      <div className="ep-exp" key={e.id} style={{["--sc" as any]:sc.color}}>
-                        <div>
-                          <div className="ep-exp-d">{e.description}</div>
-                          <div className="ep-exp-m">
-                            <span>{fmt(e.date)}</span>
-                            <span>{e.category}</span>
-                            {e.projectCode&&<span className="ep-exp-code">{e.projectCode}</span>}
-                            <span>Submitted {fmt(e.submittedOn)}</span>
-                          </div>
-                          {e.remarks&&<div className="ep-remarks"><strong>Remarks:</strong> {e.remarks}</div>}
-                        </div>
-                        <div className="ep-exp-r">
-                          <div className="ep-exp-a">₹{e.amount.toLocaleString("en-IN")}</div>
-                          <span className="ep-pill" style={{color:sc.color,background:sc.bg,borderColor:sc.border}}>{e.status}</span>
-                        </div>
-                      </div>
-                    );
-                  })}
+              {claimable.length > 0 && (
+                <div className="ep-pdf">
+                  <button className="ep-btn primary" onClick={() => { setPdfError(""); setPdfOpen(true); }}>Download PDF</button>
                 </div>
               )}
+              <div className="ep-chips">
+                {FILTERS.map(f => (
+                  <button key={f} className={`ep-chip ${histFilter === f ? "on" : ""}`} onClick={() => setHistFilter(f)}>{f}</button>
+                ))}
+              </div>
+              {loadingExp ? <div className="ep-empty">Loading…</div>
+                : filtered.length === 0 ? (
+                  <div className="ep-empty">
+                    {histFilter === "All" ? "No claims yet. Submit your first one from the New claim tab." : `No ${histFilter.toLowerCase()} claims.`}
+                  </div>
+                ) : filtered.map(e => {
+                  const color = STATUS_TONE[e.status];
+                  return (
+                    <div className="ep-exp" key={e.id} style={{ borderLeftColor: `var(--${color})` } as CSSProperties}>
+                      <div>
+                        <b>{e.description}</b>
+                        <div className="ep-muted">{fmt(e.date)} · {e.category}{e.projectCode && ` · ${e.projectCode}`}</div>
+                        <div className="ep-muted">Submitted {fmt(e.submittedOn)}</div>
+                        {e.remarks && <div className="ep-remarks">Remarks: {e.remarks}</div>}
+                      </div>
+                      <div className="ep-exp-r">
+                        ₹{e.amount.toLocaleString("en-IN")}<br />
+                        <span className="ep-pill" style={tone(color)}>{e.status}</span>
+                      </div>
+                    </div>
+                  );
+                })}
             </div>
           )}
-
         </div>
       </div>
+
+      <ConfirmDialog open={pdfOpen} title="Download expense PDF" confirmLabel="Download PDF" cancelLabel="Cancel"
+        onCancel={() => setPdfOpen(false)} onConfirm={downloadPdf}>
+        <div style={{ display: "grid", gap: ".8rem" }}>
+          <label className="ep-field">Project
+            <select className="ep-input" value={selectedCode} onChange={e => { setPdfProject(e.target.value); setPdfAdvance(null); setStartDate(null); setEndDate(null); setSite(""); setCustomer(""); }}>
+              {claimedCodes.map(c => <option key={c} value={c}>{c ? `${c} ${nameOf(c)}` : "No project"}</option>)}
+            </select>
+          </label>
+          <label className="ep-field">Customer name
+            <input className="ep-input" value={customer} onChange={e => setCustomer(e.target.value)} />
+          </label>
+          <label className="ep-field">Site location
+            <input className="ep-input" value={site} onChange={e => setSite(e.target.value)} />
+          </label>
+          <label className="ep-field">Expenses from
+            <input type="date" className="ep-input" value={start} onChange={e => setStartDate(e.target.value)} />
+          </label>
+          <label className="ep-field">Expenses to
+            <input type="date" className="ep-input" value={end} min={start || undefined} onChange={e => setEndDate(e.target.value)} />
+          </label>
+          <label className="ep-field">HOD name
+            <input className="ep-input" value={hod} onChange={e => setHod(e.target.value)} />
+          </label>
+          <label className="ep-field">Supervisor name
+            <input className="ep-input" value={supervisor} onChange={e => setSupervisor(e.target.value)} />
+          </label>
+          <label className="ep-field">Advance received from company (₹)
+            <input className="ep-input" inputMode="decimal" placeholder="0" value={advanceText} onChange={e => setPdfAdvance(e.target.value)} />
+          </label>
+          <div aria-live="polite">
+            <div className="cd-total"><span>Total expenses</span><span>{money(pdfTotal)}</span></div>
+            <div className="cd-total"><span>Less advance</span><span>{money(toAmount(advanceText))}</span></div>
+            <div className="cd-total"><span>{pdfBalance < 0 ? "To return to company" : "Payable to you"}</span><span>{money(Math.abs(pdfBalance))}</span></div>
+          </div>
+          {pdfError && <div className="ep-error" role="alert">{pdfError}</div>}
+        </div>
+      </ConfirmDialog>
+
+      <ConfirmDialog open={dialog === "submit"} title="Submit this claim?" confirmLabel="Submit claim"
+        onCancel={() => setDialog(null)} onConfirm={handleSubmit}>
+        <ul className="cd-list">
+          {readyRows.map(r => (
+            <li key={r.id}>
+              <span>{r.description}<small>{fmt(r.date)}, {r.category}</small></span>
+              <strong>{money(toAmount(r.cost))}</strong>
+            </li>
+          ))}
+        </ul>
+        <div className="cd-total"><span>Total for {projectCode || "no project"}</span><span>{money(readyTotal)}</span></div>
+        <p>Please check that your original receipts are attached to the expense form.</p>
+      </ConfirmDialog>
+
+      <ConfirmDialog open={dialog === "clear"} title="Clear all items?" confirmLabel="Clear items" danger
+        onCancel={() => setDialog(null)}
+        onConfirm={() => { setRows([emptyRow()]); setShowErrors(false); setSubmitError(""); setDialog(null); }}>
+        <p>The items you have typed will be removed.</p>
+      </ConfirmDialog>
     </>
   );
 }
