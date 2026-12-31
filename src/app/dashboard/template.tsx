@@ -332,7 +332,7 @@ function NewYearCelebration() {
         .ny canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;}
         .ny-stars{position:fixed;inset:0;pointer-events:none;background-image:radial-gradient(1.5px 1.5px at 20px 30px,#fff,transparent),radial-gradient(1px 1px at 90px 110px,#c7d2fe,transparent),radial-gradient(1px 1px at 150px 60px,#fff,transparent);background-size:190px 170px;}
         .ny-stage{position:relative;box-sizing:border-box;height:100%;display:flex;flex-direction:column;align-items:center;text-align:center;padding:clamp(56px,10dvh,90px) 12px 0;}
-        .ny-logo{position:absolute;top:max(14px,env(safe-area-inset-top));left:max(14px,env(safe-area-inset-left));width:auto;height:auto;max-width:min(180px,40vw);max-height:clamp(36px,8dvh,64px);}
+        .ny-logo{position:absolute;top:max(14px,env(safe-area-inset-top));left:max(14px,env(safe-area-inset-left));width:auto;height:auto;max-width:min(180px,40vw);max-height:clamp(36px,8dvh,64px);filter:drop-shadow(0 0 2px #fff) drop-shadow(0 0 8px rgba(255,255,255,.85)) drop-shadow(0 0 22px rgba(199,210,254,.7));}
         .ny-hello{display:block;font-size:clamp(1.1rem,min(7vw,4.5dvh),2.6rem);font-weight:700;letter-spacing:.04em;}
         .ny-year{display:block;font-size:clamp(3rem,min(24vw,17dvh),10rem);font-weight:900;line-height:1.05;background:linear-gradient(90deg,#ffd166,#ff5d8f,#c77dff,#4cc9f0,#ffd166);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;}
         .ny-count{display:flex;justify-content:center;gap:8px;margin-top:1dvh;}
@@ -344,7 +344,7 @@ function NewYearCelebration() {
         .ny-btn b{display:grid;place-items:center;width:clamp(32px,5.6dvh,42px);height:clamp(32px,5.6dvh,42px);border-radius:50%;background:#fff;color:#0046a6;}
         .ny-btn:focus-visible,.ny-bot:focus-visible{outline:3px solid #ffd166;outline-offset:4px;}
         .ny-shine{position:absolute;top:0;bottom:0;left:-30%;width:25%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent);transform:skewX(-20deg);}
-        .ny-bots{display:flex;flex-shrink:0;margin-top:auto;justify-content:center;align-items:flex-end;gap:clamp(4px,4vw,56px);width:100%;border-bottom:clamp(8px,1.6dvh,14px) solid #334155;}
+        .ny-bots{display:flex;flex-shrink:0;margin-top:auto;justify-content:center;align-items:flex-end;gap:clamp(4px,4vw,56px);width:100%;}
         .ny-bot{width:min(29vw,20dvh,210px);padding:0;border:0;background:none;cursor:pointer;perspective:700px;touch-action:manipulation;}
         .ny-bot svg{display:block;width:100%;overflow:visible;}
         /* phones held sideways */
